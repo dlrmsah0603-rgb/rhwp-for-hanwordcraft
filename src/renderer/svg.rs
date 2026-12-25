@@ -836,6 +836,19 @@ impl SvgRenderer {
         self.output.push_str("</g>\n");
     }
 
+    pub(super) fn output_len(&self) -> usize {
+        self.output.len()
+    }
+
+    pub(super) fn defs_len(&self) -> usize {
+        self.defs.len()
+    }
+
+    pub(super) fn truncate_output_and_defs(&mut self, output_len: usize, defs_len: usize) {
+        self.output.truncate(output_len);
+        self.defs.truncate(defs_len);
+    }
+
     fn render_layer_control_label(&mut self, label: &str, bounds: BoundingBox) {
         let font_size = 10.0;
         self.output.push_str(&format!(

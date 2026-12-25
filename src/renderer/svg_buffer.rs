@@ -71,6 +71,14 @@ impl SvgBuffer {
     pub(super) fn clear(&mut self) {
         self.text.clear();
     }
+    pub(super) fn len(&self) -> usize {
+        self.text.len()
+    }
+    pub(super) fn truncate(&mut self, len: usize) {
+        if len < self.text.len() {
+            self.text.truncate(len);
+        }
+    }
     pub(super) fn check(&self) -> Result<(), crate::error::HwpError> {
         match &self.failure {
             Some(error) => Err(crate::error::HwpError::RenderError(error.clone())),

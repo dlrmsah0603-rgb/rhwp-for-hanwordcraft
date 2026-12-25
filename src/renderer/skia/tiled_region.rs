@@ -188,7 +188,7 @@ impl SkiaLayerRenderer {
     /// Draw a transient editing patch at the requested display scale. A single
     /// guarded raster covers the on-page part of the request. It is discarded
     /// after readback. As with fixed tiles, translation can affect antialiasing.
-    pub(crate) fn render_patch_pixels(
+    pub fn render_patch_pixels(
         &self,
         tree: &PageLayerTree,
         region: RasterRegion,
@@ -205,6 +205,14 @@ impl SkiaLayerRenderer {
             right,
             bottom,
         };
+        let prev_patch_culling = self.set_patch_culling(true);
+        struct ResetPatchCulling<'a>(&'a SkiaLayerRenderer, bool);
+        impl Drop for ResetPatchCulling<'_> {
+            fn drop(&mut self) {
+                self.0.set_patch_culling(self.1);
+            }
+        }
+        let _reset = ResetPatchCulling(self, prev_patch_culling);
         let patch = self.prepare_tile(tree, bounds, options, None)?;
         read_region(Some((&patch.image, (left, top))), plan, options)
     }

@@ -1665,6 +1665,10 @@ impl BodyEditPage {
 }
 
 impl DocumentCore {
+    pub fn has_deferred_pagination(&self) -> bool {
+        self.deferred_pagination_descriptor.is_some() || self.pending_pagination_job.is_some()
+    }
+
     pub fn replace_body_text_local_native(
         &mut self,
         section_idx: usize,

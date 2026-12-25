@@ -504,6 +504,7 @@ enum ReplayMode {
 
 pub struct SkiaLayerRenderer {
     viewport_culling: bool,
+    patch_culling: std::cell::Cell<bool>,
     font_fallback_observer: Option<super::font_observation::FontFallbackObserver>,
     font_mgr: FontMgr,
     pdf_fonts: Option<super::pdf_fonts::PdfFontCache>,
@@ -544,6 +545,7 @@ impl SkiaLayerRenderer {
         }
         SKIA_FONT_BASE.with(|(font_mgr, system_families)| Self {
             viewport_culling: true,
+            patch_culling: std::cell::Cell::new(false),
             font_fallback_observer: None,
             font_mgr: font_mgr.clone(),
             pdf_fonts: None,
@@ -590,6 +592,125 @@ impl SkiaLayerRenderer {
     /// Cull proven bounds outside a raster canvas clip. Screen fixed tiles
     /// can also skip bounded bitmaps and any content under an empty clip.
     /// Disable for direct pixel/counter comparison.
+    pub(super) fn set_patch_culling(&self, enabled: bool) -> bool {
+        self.patch_culling.replace(enabled)
+    }
+
+    fn patch_op_may_intersect_clip(op: &PaintOp, clip: Rect) -> bool {
+        let bbox_hits = |bbox: crate::renderer::render_tree::BoundingBox, pad: f64| -> bool {
+            if !bbox.x.is_finite()
+                || !bbox.y.is_finite()
+                || !bbox.width.is_finite()
+                || !bbox.height.is_finite()
+                || bbox.width <= 0.0
+                || bbox.height <= 0.0
+            {
+                return true;
+            }
+            let p = pad.max(6.0);
+            let min_y = bbox.y - p;
+            let max_y = bbox.y + bbox.height + p;
+            let min_x = bbox.x - p;
+            let max_x = bbox.x + bbox.width + p;
+            max_y >= f64::from(clip.top)
+                && min_y <= f64::from(clip.bottom)
+                && max_x >= f64::from(clip.left)
+                && min_x <= f64::from(clip.right)
+        };
+        let text_unbounded = |run: &crate::renderer::render_tree::TextRunNode| -> bool {
+            run.rotation.abs() > f64::EPSILON
+                || run.is_vertical
+                || run.char_overlap.is_some()
+                || run.style.outline_type > 0
+                || run.style.shadow_type > 0
+                || run.style.emboss
+                || run.style.engrave
+        };
+        match op {
+            PaintOp::PageBackground { .. } => true,
+            PaintOp::TextRun {
+                bbox,
+                run,
+                paint_transform,
+                ..
+            }
+            | PaintOp::CharOverlap {
+                bbox,
+                run,
+                paint_transform,
+                ..
+            } => {
+                if paint_transform.is_some() || text_unbounded(run) {
+                    return true;
+                }
+                bbox_hits(*bbox, run.style.font_size.max(12.0) * 0.6 + 6.0)
+            }
+            PaintOp::TextControlMark { bbox, run, .. }
+            | PaintOp::TabLeader { bbox, run, .. }
+            | PaintOp::TextDecoration { bbox, run, .. } => {
+                if text_unbounded(run) {
+                    return true;
+                }
+                bbox_hits(*bbox, run.style.font_size.max(12.0) * 0.6 + 6.0)
+            }
+            PaintOp::GlyphRun {
+                bbox,
+                paint_transform,
+                ..
+            }
+            | PaintOp::GlyphOutline {
+                bbox,
+                paint_transform,
+                ..
+            } => {
+                if paint_transform.is_some() {
+                    return true;
+                }
+                bbox_hits(*bbox, 6.0)
+            }
+            PaintOp::Line { line, .. } => {
+                if line.transform.rotation.abs() > f64::EPSILON
+                    || !line.x1.is_finite()
+                    || !line.y1.is_finite()
+                    || !line.x2.is_finite()
+                    || !line.y2.is_finite()
+                {
+                    return true;
+                }
+                let p = line.style.width.max(1.0) + 3.0;
+                line.y1.max(line.y2) + p >= f64::from(clip.top)
+                    && line.y1.min(line.y2) - p <= f64::from(clip.bottom)
+                    && line.x1.max(line.x2) + p >= f64::from(clip.left)
+                    && line.x1.min(line.x2) - p <= f64::from(clip.right)
+            }
+            PaintOp::Rectangle { bbox, rect } => {
+                if rect.transform.rotation.abs() > f64::EPSILON {
+                    return true;
+                }
+                bbox_hits(*bbox, 6.0)
+            }
+            PaintOp::Ellipse { bbox, ellipse } => {
+                if ellipse.transform.rotation.abs() > f64::EPSILON {
+                    return true;
+                }
+                bbox_hits(*bbox, 6.0)
+            }
+            PaintOp::Image { bbox, image, .. } => {
+                if image.transform.rotation.abs() > f64::EPSILON {
+                    return true;
+                }
+                bbox_hits(*bbox, 6.0)
+            }
+            PaintOp::Path { bbox, .. }
+            | PaintOp::Equation { bbox, .. }
+            | PaintOp::FormObject { bbox, .. }
+            | PaintOp::Placeholder { bbox, .. }
+            | PaintOp::RawSvg { bbox, .. }
+            | PaintOp::ControlLabel { bbox, .. }
+            | PaintOp::FootnoteMarker { bbox, .. } => bbox_hits(*bbox, 6.0),
+        }
+    }
+
     pub fn with_viewport_culling(mut self, enabled: bool) -> Self {
         self.viewport_culling = enabled;
         self
@@ -1512,8 +1633,10 @@ impl SkiaLayerRenderer {
                 cache_hint,
                 group_kind,
             } => {
+                let mut saved_patch_culling = None;
                 let _restore = if let crate::paint::GroupKind::Group(group) = group_kind {
                     group.paint_transform.map(|[a, b, c, d, e, f]| {
+                        saved_patch_culling = Some(self.patch_culling.replace(false));
                         let guard = skia_safe::AutoCanvasRestore::guard(canvas, true);
                         canvas.concat(&skia_safe::Matrix::new_all(
                             a as f32, c as f32, e as f32, b as f32, d as f32, f as f32, 0.0, 0.0,
@@ -1524,6 +1647,15 @@ impl SkiaLayerRenderer {
                 } else {
                     None
                 };
+                struct PatchCullRestore<'a>(&'a std::cell::Cell<bool>, Option<bool>);
+                impl Drop for PatchCullRestore<'_> {
+                    fn drop(&mut self) {
+                        if let Some(prev) = self.1 {
+                            self.0.set(prev);
+                        }
+                    }
+                }
+                let _patch_cull_restore = PatchCullRestore(&self.patch_culling, saved_patch_culling);
                 let child_context = cache_context.with_hint(*cache_hint);
                 let render_children =
                     |target: &Canvas, next_id: &mut u32, context: &ReplayCacheContext<'_>| {
@@ -1789,6 +1921,10 @@ impl SkiaLayerRenderer {
                     None,
                     Some(antialias),
                 );
+                if self.patch_culling.get() && canvas.is_clip_empty() {
+                    canvas.restore();
+                    return Ok(());
+                }
                 let result = self.render_node(
                     canvas,
                     child,
@@ -1807,6 +1943,20 @@ impl SkiaLayerRenderer {
                 result?;
             }
             LayerNodeKind::Leaf { ops } => {
+                let patch_clip = (replay_plane != PaintReplayPlane::Background
+                    && self.patch_culling.get())
+                .then(|| canvas.local_clip_bounds())
+                .flatten()
+                .filter(|r| r.is_finite());
+                if let Some(clip) = patch_clip {
+                    let any_visible = ops.iter().any(|op| {
+                        paint_op_replay_plane_with_layer(op, active_layer) == replay_plane
+                            && Self::patch_op_may_intersect_clip(op, clip)
+                    });
+                    if !any_visible {
+                        return Ok(());
+                    }
+                }
                 let fallback_sources = ops
                     .iter()
                     .filter_map(|op| match op {
@@ -1836,6 +1986,11 @@ impl SkiaLayerRenderer {
                 for (op_index, op) in ops.iter().enumerate() {
                     if paint_op_replay_plane_with_layer(op, active_layer) != replay_plane {
                         continue;
+                    }
+                    if let Some(clip) = patch_clip {
+                        if !Self::patch_op_may_intersect_clip(op, clip) {
+                            continue;
+                        }
                     }
                     let candidate = match op {
                         PaintOp::GlyphRun { run, .. } => Some((

@@ -2071,6 +2071,40 @@ impl DocumentCore {
         self.render_layer_tree_svg(&layer_tree)
     }
 
+    /// Native desktop SVG entry point that omits embedded base64 `@font-face`
+    /// serialization (consumers register [`Self::embedded_font_bytes_native`]
+    /// once in their font database) and optionally culls paint operations
+    /// outside a conservative vertical `dirty_y_band`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn render_page_svg_desktop_native(
+        &self,
+        page_num: u32,
+        dirty_y_band: Option<(f64, f64)>,
+    ) -> Result<String, HwpError> {
+        let layer_tree =
+            self.build_page_layer_tree_shared_with_profile(page_num, RenderProfile::Screen)?;
+        let mut renderer = SvgLayerRenderer::new();
+        renderer.inner_mut().source_font_coverage = self.legacy_font_outlines.pua_coverage.clone();
+        let embedded_fonts = self.collect_embedded_font_bytes_by_name();
+        for (family, bytes) in &embedded_fonts {
+            let _ = renderer
+                .inner_mut()
+                .source_font_coverage
+                .register(family, bytes, 0);
+        }
+        renderer.inner_mut().font_embed_mode = crate::renderer::svg::FontEmbedMode::None;
+        renderer.inner_mut().annotate_metric_font = self.annotate_metric_font;
+        renderer.set_y_band_cull(dirty_y_band);
+        renderer.render_page(&layer_tree)?;
+        renderer.inner_mut().take_checked_output()
+    }
+
+    /// Returns document-embedded font bytes keyed by font family name for
+    /// one-time registration in a native font database.
+    pub fn embedded_font_bytes_native(&self) -> std::collections::HashMap<String, Arc<[u8]>> {
+        self.collect_embedded_font_bytes_by_name()
+    }
+
     fn render_layer_tree_svg(&self, layer_tree: &PageLayerTree) -> Result<String, HwpError> {
         self.render_layer_tree_svg_with_limit(layer_tree, None)
     }
