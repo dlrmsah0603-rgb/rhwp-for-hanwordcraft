@@ -1991,7 +1991,7 @@ impl DocumentCore {
     ///
     /// cell_ctx: Some((ppi, ci, cei)) 면 셀 내부, None 이면 본문.
     /// start/end_para_idx: 셀 내부일 때는 cellParaIndex.
-    pub(crate) fn get_selection_rects_native(
+    pub fn get_selection_rects_native(
         &self,
         section_idx: usize,
         start_para_idx: usize,
@@ -2020,7 +2020,7 @@ impl DocumentCore {
     }
 
     /// 전체 cellPath를 사용하는 중첩 셀 선택 사각형 조회(#4272).
-    pub(crate) fn get_selection_rects_in_cell_by_path_native(
+    pub fn get_selection_rects_in_cell_by_path_native(
         &self,
         section_idx: usize,
         parent_para_idx: usize,
